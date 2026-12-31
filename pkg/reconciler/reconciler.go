@@ -16,8 +16,11 @@ package reconciler
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 
 	v1 "k8s.io/api/core/v1"
@@ -39,39 +42,63 @@ type Reconciler struct {
 
 var mux = sync.Mutex{}
 
-// ReconcileNamespaceChange reconciles relevant portions of RBAC Definitions
+// ReconcileNamespaceChange reconciles the Service Accounts and Role Bindings that
 //
-//	after changes to namespaces within the cluster
-func (r *Reconciler) ReconcileNamespaceChange(rbacDef *rbacmanagerv1beta1.RBACDefinition, namespace *v1.Namespace) error {
+//	RBAC Definitions request in a namespace after that namespace has changed
+func (r *Reconciler) ReconcileNamespaceChange(namespace *v1.Namespace) error {
 	mux.Lock()
 	defer mux.Unlock()
 
-	r.ownerRefs = rbacDefOwnerRefs(rbacDef)
-
-	p := Parser{
-		Clientset: r.Clientset,
-		ownerRefs: r.ownerRefs,
-	}
-
-	err := p.Parse(*rbacDef)
+	// Read under the lock, so that a definition changed later is always reconciled after this.
+	rbacDefs, err := kube.GetRbacDefinitions()
 	if err != nil {
 		return err
 	}
 
-	err = r.reconcileServiceAccounts(&p.parsedServiceAccounts)
+	return r.reconcileNamespace(rbacDefs.Items, namespace)
+}
+
+func (r *Reconciler) reconcileNamespace(rbacDefs []rbacmanagerv1beta1.RBACDefinition, namespace *v1.Namespace) error {
+	slog.Info("Reconciling namespace", "namespace", namespace.Name)
+
+	existingSAs, err := r.Clientset.CoreV1().ServiceAccounts(namespace.Name).List(context.TODO(), kube.ListOptions)
 	if err != nil {
 		return err
 	}
 
-	if p.hasNamespaceSelectors(rbacDef) {
-		slog.Info("Reconciling namespace", "namespace", namespace.Name, "rbacDefinition", rbacDef.Name)
-		err := r.reconcileRoleBindings(&p.parsedRoleBindings)
-		if err != nil {
-			return err
+	existingRBs, err := r.Clientset.RbacV1().RoleBindings(namespace.Name).List(context.TODO(), kube.ListOptions)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	for _, rbacDef := range rbacDefs {
+		r.ownerRefs = rbacDefOwnerRefs(&rbacDef)
+
+		p := Parser{
+			Clientset: r.Clientset,
+			ownerRefs: r.ownerRefs,
 		}
+
+		// An invalid definition must not keep the others from being reconciled.
+		err := p.parse(rbacDef, &v1.NamespaceList{Items: []v1.Namespace{*namespace}})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("parsing RBACDefinition %v: %w", rbacDef.Name, err))
+			continue
+		}
+
+		requestedSAs := slices.DeleteFunc(p.parsedServiceAccounts, func(sa v1.ServiceAccount) bool {
+			return sa.Namespace != namespace.Name
+		})
+		requestedRBs := slices.DeleteFunc(p.parsedRoleBindings, func(rb rbacv1.RoleBinding) bool {
+			return rb.Namespace != namespace.Name
+		})
+
+		r.applyServiceAccounts(existingSAs.Items, requestedSAs)
+		r.applyRoleBindings(existingRBs.Items, requestedRBs)
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // ReconcileOwners reconciles any RBACDefinitions found in owner references
@@ -165,12 +192,18 @@ func (r *Reconciler) reconcileServiceAccounts(requested *[]v1.ServiceAccount) er
 		return err
 	}
 
+	r.applyServiceAccounts(existing.Items, *requested)
+
+	return nil
+}
+
+func (r *Reconciler) applyServiceAccounts(existing, requested []v1.ServiceAccount) {
 	matchingServiceAccounts := []v1.ServiceAccount{}
 	serviceAccountsToCreate := []v1.ServiceAccount{}
 
-	for _, requestedSA := range *requested {
+	for _, requestedSA := range requested {
 		alreadyExists := false
-		for _, existingSA := range existing.Items {
+		for _, existingSA := range existing {
 			if saMatches(&existingSA, &requestedSA) {
 				alreadyExists = true
 				matchingServiceAccounts = append(matchingServiceAccounts, existingSA)
@@ -185,7 +218,7 @@ func (r *Reconciler) reconcileServiceAccounts(requested *[]v1.ServiceAccount) er
 		}
 	}
 
-	for _, existingSA := range existing.Items {
+	for _, existingSA := range existing {
 		if reflect.DeepEqual(existingSA.OwnerReferences, r.ownerRefs) {
 			matchingRequest := false
 			for _, matchingSA := range matchingServiceAccounts {
@@ -220,8 +253,6 @@ func (r *Reconciler) reconcileServiceAccounts(requested *[]v1.ServiceAccount) er
 			metrics.ChangeCounter.WithLabelValues("serviceaccounts", "create").Inc()
 		}
 	}
-
-	return nil
 }
 
 func (r *Reconciler) reconcileClusterRoleBindings(requested *[]rbacv1.ClusterRoleBinding) error {
@@ -296,12 +327,18 @@ func (r *Reconciler) reconcileRoleBindings(requested *[]rbacv1.RoleBinding) erro
 		return err
 	}
 
+	r.applyRoleBindings(existing.Items, *requested)
+
+	return nil
+}
+
+func (r *Reconciler) applyRoleBindings(existing, requested []rbacv1.RoleBinding) {
 	matchingRoleBindings := []rbacv1.RoleBinding{}
 	roleBindingsToCreate := []rbacv1.RoleBinding{}
 
-	for _, requestedRB := range *requested {
+	for _, requestedRB := range requested {
 		alreadyExists := false
-		for _, existingRB := range existing.Items {
+		for _, existingRB := range existing {
 			if rbMatches(&existingRB, &requestedRB) {
 				alreadyExists = true
 				matchingRoleBindings = append(matchingRoleBindings, existingRB)
@@ -316,7 +353,7 @@ func (r *Reconciler) reconcileRoleBindings(requested *[]rbacv1.RoleBinding) erro
 		}
 	}
 
-	for _, existingRB := range existing.Items {
+	for _, existingRB := range existing {
 		if reflect.DeepEqual(existingRB.OwnerReferences, r.ownerRefs) {
 			matchingRequest := false
 			for _, requestedRB := range matchingRoleBindings {
@@ -351,8 +388,6 @@ func (r *Reconciler) reconcileRoleBindings(requested *[]rbacv1.RoleBinding) erro
 			metrics.ChangeCounter.WithLabelValues("rolebindings", "create").Inc()
 		}
 	}
-
-	return nil
 }
 
 func rbacDefOwnerRefs(rbacDef *rbacmanagerv1beta1.RBACDefinition) []metav1.OwnerReference {

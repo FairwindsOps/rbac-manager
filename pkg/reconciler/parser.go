@@ -55,6 +55,10 @@ func (p *Parser) Parse(rbacDef rbacmanagerv1beta1.RBACDefinition) error {
 		return err
 	}
 
+	return p.parse(rbacDef, namespaces)
+}
+
+func (p *Parser) parse(rbacDef rbacmanagerv1beta1.RBACDefinition, namespaces *v1.NamespaceList) error {
 	for _, rbacBinding := range rbacDef.RBACBindings {
 		namePrefix := rdNamePrefix(&rbacDef, &rbacBinding)
 		err := p.parseRBACBinding(rbacBinding, namePrefix, namespaces)
@@ -203,23 +207,6 @@ func (p *Parser) parseRoleBinding(
 	}
 
 	return nil
-}
-
-func (p *Parser) hasNamespaceSelectors(rbacDef *rbacmanagerv1beta1.RBACDefinition) bool {
-	for _, rbacBinding := range rbacDef.RBACBindings {
-		for _, roleBinding := range rbacBinding.RoleBindings {
-			if roleBinding.Namespace == "" {
-				// Split these up instead of using || so we can test both paths.
-				if roleBinding.NamespaceSelector.MatchLabels != nil {
-					return true
-				}
-				if roleBinding.NamespaceSelector.MatchExpressions != nil {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func (p *Parser) parseClusterRoleBindings(rbacDef *rbacmanagerv1beta1.RBACDefinition) {
