@@ -25,8 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	rbacmanagerv1beta1 "github.com/fairwindsops/rbac-manager/pkg/apis/rbacmanager/v1beta1"
-	"github.com/fairwindsops/rbac-manager/pkg/kube"
 	"github.com/fairwindsops/rbac-manager/pkg/metrics"
 	"github.com/fairwindsops/rbac-manager/pkg/reconciler"
 )
@@ -53,16 +51,17 @@ func (r *ReconcileNamespace) Reconcile(ctx context.Context, request reconcile.Re
 
 	if err != nil {
 		if errors.IsNotFound(err) {
-			err = reconcileNamespace(r.config, namespace)
-			if err != nil {
-				metrics.ErrorCounter.Inc()
-				return reconcile.Result{}, err
-			}
+			// Everything in the namespace is gone with it.
 			return reconcile.Result{}, nil
 		}
 		// Error reading the object - requeue the request.
 		metrics.ErrorCounter.Inc()
 		return reconcile.Result{}, err
+	}
+
+	// Nothing can be created in a terminating namespace.
+	if namespace.DeletionTimestamp != nil {
+		return reconcile.Result{}, nil
 	}
 
 	err = reconcileNamespace(r.config, namespace)
@@ -76,7 +75,6 @@ func (r *ReconcileNamespace) Reconcile(ctx context.Context, request reconcile.Re
 func reconcileNamespace(config *rest.Config, namespace *v1.Namespace) error {
 	metrics.ReconcileCounter.WithLabelValues("namespace").Inc()
 	var err error
-	var rbacDefList rbacmanagerv1beta1.RBACDefinitionList
 	rdr := reconciler.Reconciler{}
 
 	// Full Kubernetes ClientSet is required because RBAC types don't
@@ -87,17 +85,5 @@ func reconcileNamespace(config *rest.Config, namespace *v1.Namespace) error {
 		return err
 	}
 
-	rbacDefList, err = kube.GetRbacDefinitions()
-	if err != nil {
-		return err
-	}
-
-	for _, rbacDef := range rbacDefList.Items {
-		err = rdr.ReconcileNamespaceChange(&rbacDef, namespace)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return rdr.ReconcileNamespaceChange(namespace)
 }

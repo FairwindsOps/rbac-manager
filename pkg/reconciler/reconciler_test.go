@@ -548,10 +548,13 @@ func newReconcileTest(t *testing.T, client *fake.Clientset, rbacDef rbacmanagerv
 
 func newReconcileNamespaceChangesTest(t *testing.T, client *fake.Clientset, rbacDef rbacmanagerv1beta1.RBACDefinition, expectedRb []rbacv1.RoleBinding) {
 	r := Reconciler{Clientset: client}
-	// Namespace doesn't matter here, just used for logging
-	_ = r.ReconcileNamespaceChange(&rbacDef, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: "test"},
-	})
+	namespaces, err := client.CoreV1().Namespaces().List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, namespace := range namespaces.Items {
+		_ = r.reconcileNamespace([]rbacmanagerv1beta1.RBACDefinition{rbacDef}, &namespace)
+	}
 	expectRoleBindings(t, client, expectedRb)
 	expectClusterRoleBindings(t, client, []rbacv1.ClusterRoleBinding{})
 }
