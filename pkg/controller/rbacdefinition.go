@@ -64,14 +64,19 @@ func (r *ReconcileRBACDefinition) Reconcile(ctx context.Context, request reconci
 	rbacDef := &rbacmanagerv1beta1.RBACDefinition{}
 	err = r.Get(ctx, request.NamespacedName, rbacDef)
 	if err != nil {
-		metrics.ErrorCounter.Inc()
 		if errors.IsNotFound(err) {
 			// Object not found, return.  Created objects are automatically garbage collected.
 			// For additional cleanup logic use finalizers.
 			return reconcile.Result{}, nil
 		}
 		// Error reading the object - requeue the request.
+		metrics.ErrorCounter.Inc()
 		return reconcile.Result{}, err
+	}
+
+	// With foreground deletion the owned resources go first, restoring them would work against it.
+	if rbacDef.DeletionTimestamp != nil {
+		return reconcile.Result{}, nil
 	}
 
 	err = rdr.Reconcile(rbacDef)

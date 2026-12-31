@@ -35,7 +35,6 @@ import (
 	"github.com/fairwindsops/rbac-manager/pkg/apis"
 	"github.com/fairwindsops/rbac-manager/pkg/controller"
 	"github.com/fairwindsops/rbac-manager/pkg/metrics"
-	"github.com/fairwindsops/rbac-manager/pkg/watcher"
 	"github.com/fairwindsops/rbac-manager/version"
 )
 
@@ -110,7 +109,7 @@ func main() {
 
 	// Create a new Cmd to provide shared dependencies and start components
 	slog.Debug("Setting up manager")
-	mgr, err := manager.New(cfg, manager.Options{})
+	mgr, err := manager.New(cfg, manager.Options{Cache: controller.CacheOptions()})
 	if err != nil {
 		slog.Error("unable to set up overall controller manager", "error", err)
 		os.Exit(1)
@@ -131,10 +130,6 @@ func main() {
 		slog.Error("unable to register controller to the manager", "error", err)
 		os.Exit(1)
 	}
-
-	// Watch Related Resources
-	slog.Info("Watching resources related to RBAC Definitions")
-	watcher.WatchRelatedResources()
 
 	// Start metrics endpoint
 	go func() {
