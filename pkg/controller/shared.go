@@ -20,31 +20,54 @@ import (
 	"log/slog"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	rbacmanagerv1beta1 "github.com/fairwindsops/rbac-manager/pkg/apis/rbacmanager/v1beta1"
+	"github.com/fairwindsops/rbac-manager/pkg/kube"
 )
+
+// CacheOptions limits the manager's cache of owned resource types to objects managed by RBAC Manager.
+func CacheOptions() cache.Options {
+	managed := cache.ByObject{Label: labels.SelectorFromSet(kube.Labels)}
+	return cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.ServiceAccount{}:     managed,
+			&rbacv1.ClusterRoleBinding{}: managed,
+			&rbacv1.RoleBinding{}:        managed,
+		},
+	}
+}
 
 // Add creates a new RBACDefinition Controller and adds it to the Manager.
 // The Manager will set fields on the Controller and Start it.
 func Add(mgr manager.Manager) error {
-	var err error
-
 	rbacDef := &rbacmanagerv1beta1.RBACDefinition{}
-	err = addController(mgr, newRbacDefReconciler(mgr), "rbacdefinition", rbacDef)
+	c, err := addController(mgr, newRbacDefReconciler(mgr), "rbacdefinition", rbacDef)
 
 	if err != nil {
 		slog.Error("Error adding RBAC Definition reconciler", "error", err)
 		return err
 	}
 
+	err = watchOwnedResources(mgr, c)
+
+	if err != nil {
+		slog.Error("Error watching resources owned by RBAC Definitions", "error", err)
+		return err
+	}
+
 	namespace := &corev1.Namespace{}
-	err = addController(mgr, newNamespaceReconciler(mgr), "namespace", namespace)
+	_, err = addController(mgr, newNamespaceReconciler(mgr), "namespace", namespace)
 
 	if err != nil {
 		slog.Error("Error adding Namespace reconciler", "error", err)
@@ -55,18 +78,37 @@ func Add(mgr manager.Manager) error {
 }
 
 // add adds a new Controller to mgr with r as the reconcile.Reconciler
-func addController(mgr manager.Manager, r reconcile.Reconciler, name string, cType client.Object) error {
+func addController(mgr manager.Manager, r reconcile.Reconciler, name string, cType client.Object) (controller.Controller, error) {
 	// Create a new controller
 	c, err := controller.New(name, mgr, controller.Options{Reconciler: r})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Watch for changes to Resource
 	err = c.Watch(source.Kind(mgr.GetCache(), cType, &handler.EnqueueRequestForObject{}))
 
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// watchOwnedResources reconciles an RBACDefinition when a resource it owns is modified or deleted
+func watchOwnedResources(mgr manager.Manager, c controller.Controller) error {
+	enqueueOwner := handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &rbacmanagerv1beta1.RBACDefinition{})
+
+	// Informers also report existing objects as created on startup, and as updated on every resync.
+	changed := predicate.And(
+		predicate.ResourceVersionChangedPredicate{},
+		predicate.Funcs{CreateFunc: func(event.CreateEvent) bool { return false }},
+	)
+
+	for _, owned := range []client.Object{&corev1.ServiceAccount{}, &rbacv1.ClusterRoleBinding{}, &rbacv1.RoleBinding{}} {
+		if err := c.Watch(source.Kind(mgr.GetCache(), owned, enqueueOwner, changed)); err != nil {
+			return err
+		}
 	}
 
 	return nil

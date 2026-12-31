@@ -27,20 +27,6 @@ import (
 	rbacmanagerv1beta1 "github.com/fairwindsops/rbac-manager/pkg/apis/rbacmanager/v1beta1"
 )
 
-// GetRbacDefinition returns an RbacDefinition for a specified name or an error
-func GetRbacDefinition(name string) (rbacmanagerv1beta1.RBACDefinition, error) {
-	rbacDef := rbacmanagerv1beta1.RBACDefinition{}
-
-	client, err := getRbacDefClient()
-	if err != nil {
-		return rbacDef, err
-	}
-
-	err = client.Get().Resource("rbacdefinitions").Name(name).Do(context.TODO()).Into(&rbacDef)
-
-	return rbacDef, err
-}
-
 // GetRbacDefinitions returns an RbacDefinitionList or an error
 func GetRbacDefinitions() (rbacmanagerv1beta1.RBACDefinitionList, error) {
 	list := rbacmanagerv1beta1.RBACDefinitionList{}

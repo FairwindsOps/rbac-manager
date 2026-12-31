@@ -74,50 +74,6 @@ func (r *Reconciler) ReconcileNamespaceChange(rbacDef *rbacmanagerv1beta1.RBACDe
 	return nil
 }
 
-// ReconcileOwners reconciles any RBACDefinitions found in owner references
-func (r *Reconciler) ReconcileOwners(ownerRefs []metav1.OwnerReference, kind string) error {
-	mux.Lock()
-	defer mux.Unlock()
-
-	namespaces, err := r.Clientset.CoreV1().Namespaces().List(context.TODO(), metav1.ListOptions{})
-	if err != nil {
-		slog.Debug("Error listing namespaces", "error", err)
-		return err
-	}
-
-	for _, ownerRef := range ownerRefs {
-		if ownerRef.Kind == "RBACDefinition" {
-			rbacDef, err := kube.GetRbacDefinition(ownerRef.Name)
-			if err != nil {
-				return err
-			}
-
-			r.ownerRefs = rbacDefOwnerRefs(&rbacDef)
-
-			p := Parser{
-				Clientset: r.Clientset,
-				ownerRefs: r.ownerRefs,
-			}
-
-			switch kind {
-			case "RoleBinding":
-				p.parseRoleBindings(&rbacDef, namespaces)
-				return r.reconcileRoleBindings(&p.parsedRoleBindings)
-			case "ClusterRoleBinding":
-				p.parseClusterRoleBindings(&rbacDef)
-				return r.reconcileClusterRoleBindings(&p.parsedClusterRoleBindings)
-			case "ServiceAccount":
-				err := p.Parse(rbacDef)
-				if err != nil {
-					return err
-				}
-				return r.reconcileServiceAccounts(&p.parsedServiceAccounts)
-			}
-		}
-	}
-	return nil
-}
-
 // Reconcile creates, updates, or deletes Kubernetes resources to match
 //
 //	the desired state defined in an RBAC Definition

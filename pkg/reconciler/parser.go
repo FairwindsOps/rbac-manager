@@ -222,24 +222,6 @@ func (p *Parser) hasNamespaceSelectors(rbacDef *rbacmanagerv1beta1.RBACDefinitio
 	return false
 }
 
-func (p *Parser) parseClusterRoleBindings(rbacDef *rbacmanagerv1beta1.RBACDefinition) {
-	for _, rbacBinding := range rbacDef.RBACBindings {
-		for _, clusterRoleBinding := range rbacBinding.ClusterRoleBindings {
-			namePrefix := rdNamePrefix(rbacDef, &rbacBinding)
-			_ = p.parseClusterRoleBinding(clusterRoleBinding, rbacBinding.Subjects, namePrefix)
-		}
-	}
-}
-
-func (p *Parser) parseRoleBindings(rbacDef *rbacmanagerv1beta1.RBACDefinition, namespaces *v1.NamespaceList) {
-	for _, rbacBinding := range rbacDef.RBACBindings {
-		for _, roleBinding := range rbacBinding.RoleBindings {
-			namePrefix := rdNamePrefix(rbacDef, &rbacBinding)
-			_ = p.parseRoleBinding(roleBinding, rbacBinding.Subjects, namePrefix, namespaces)
-		}
-	}
-}
-
 func rdNamePrefix(rbacDef *rbacmanagerv1beta1.RBACDefinition, rbacBinding *rbacmanagerv1beta1.RBACBinding) string {
 	return fmt.Sprintf("%v-%v", rbacDef.Name, rbacBinding.Name)
 }
